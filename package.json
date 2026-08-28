@@ -1,0 +1,17 @@
+{
+  "name": "mostakim-movie-collection",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "db:create": "wrangler d1 create mmc_db",
+    "db:migrate:local": "wrangler d1 execute mmc_db --local --file=./schema.sql",
+    "db:migrate:remote": "wrangler d1 execute mmc_db --remote --file=./schema.sql",
+    "tail": "wrangler tail"
+  },
+  "devDependencies": {
+    "wrangler": "^3.90.0"
+  }
+}

@@ -1,0 +1,35 @@
+name = "mostakim-movie-collection"
+main = "src/index.js"
+compatibility_date = "2026-01-01"
+
+# ---- D1 database ----
+# Create it first: wrangler d1 create mmc_db
+# Then paste the database_id it prints below.
+[[d1_databases]]
+binding = "DB"
+database_name = "mmc_db"
+database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+
+# ---- Cron trigger ----
+# Runs once a minute: processes auto-delete + broadcast queue (src/scheduled.js)
+[triggers]
+crons = ["* * * * *"]
+
+# ---- Non-secret config ----
+# Secrets (BOT_TOKEN, WEBHOOK_SECRET) are NOT set here — see README, use:
+#   wrangler secret put BOT_TOKEN
+#   wrangler secret put WEBHOOK_SECRET
+[vars]
+APP_NAME = "Mostakim Movie Collection"
+BOT_USERNAME = "YourBotUsername"
+ADMIN_IDS = "123456789"
+LOCK_HOURS = "24"
+AUTO_DELETE_MINUTES = "60"
+BROADCAST_BATCH_SIZE = "20"
+MONETAG_ZONE = "11007747"
+
+# Periodic in-app banner (shown every N seconds for N seconds, purely client-side)
+BANNER_IMAGE_URL = ""
+BANNER_REDIRECT_URL = ""
+BANNER_INTERVAL_SECONDS = "60"
+BANNER_DURATION_SECONDS = "10"
