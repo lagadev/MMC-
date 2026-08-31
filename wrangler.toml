@@ -8,7 +8,7 @@ compatibility_date = "2026-01-01"
 [[d1_databases]]
 binding = "DB"
 database_name = "mmc_db"
-database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+database_id = "b56b7f2d-38bc-40f0-87af-94d24c0ac3f2"
 
 # ---- Cron trigger ----
 # Runs once a minute: processes auto-delete + broadcast queue (src/scheduled.js)
@@ -21,8 +21,8 @@ crons = ["* * * * *"]
 #   wrangler secret put WEBHOOK_SECRET
 [vars]
 APP_NAME = "Mostakim Movie Collection"
-BOT_USERNAME = "YourBotUsername"
-ADMIN_IDS = "123456789"
+BOT_USERNAME = "Mostakim_Movie_Collection_bot"
+ADMIN_IDS = "8306405230"
 LOCK_HOURS = "24"
 AUTO_DELETE_MINUTES = "60"
 BROADCAST_BATCH_SIZE = "20"
