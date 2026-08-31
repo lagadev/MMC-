@@ -21,7 +21,7 @@ crons = ["* * * * *"]
 #   wrangler secret put WEBHOOK_SECRET
 [vars]
 APP_NAME = "Mostakim Movie Collection"
-BOT_USERNAME = "Mostakim_Movie_Collection_bot"
+BOT_USERNAME = "Bachelor_point_season_6_BOT"
 ADMIN_IDS = "8306405230"
 LOCK_HOURS = "24"
 AUTO_DELETE_MINUTES = "60"
