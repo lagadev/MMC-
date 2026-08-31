@@ -1,7 +1,12 @@
 import { tg, sendMessage, isAdmin } from './lib/telegram.js';
 
+// =====================================================================
+// Entry point — dispatches messages and callback_query updates
+// =====================================================================
+
 export async function handleWebhookUpdate(update, env) {
-  if (!update || !update.message) return; // ignore non-message updates
+  if (update.callback_query) return handleCallbackQuery(update.callback_query, env);
+  if (!update.message) return; // ignore other update types
 
   const msg = update.message;
   const chatId = msg.chat.id;
@@ -16,49 +21,39 @@ export async function handleWebhookUpdate(update, env) {
   // -----------------------------------------------------------------
   if (text === '/cancel') {
     await env.DB.prepare('DELETE FROM admin_states WHERE admin_id = ?').bind(telegramId).run();
-    await sendMessage(env, chatId, 'Cancelled. Nothing was saved.');
+    await sendMessage(env, chatId, 'Cancelled. Nothing was saved.', adminReplyKeyboard(env, telegramId));
     return;
   }
 
   // -----------------------------------------------------------------
-  // /start [payload]
+  // /start — Mini App button only (no admin web app anymore)
   // -----------------------------------------------------------------
   if (text.startsWith('/start')) {
-    const payload = text.slice(6).trim();
-
-    if (isAdmin(env, telegramId) && payload === 'addvideo') return startAddFlow(env, telegramId, chatId);
-    if (isAdmin(env, telegramId) && payload.startsWith('editvideo_')) {
-      const videoId = parseInt(payload.slice('editvideo_'.length), 10);
-      return startEditFlow(env, telegramId, chatId, videoId);
-    }
-    if (isAdmin(env, telegramId) && payload === 'editwelcome') return startEditWelcomeFlow(env, telegramId, chatId);
-    if (isAdmin(env, telegramId) && payload === 'broadcast') return startBroadcastFlow(env, telegramId, chatId);
-
     return sendWelcome(env, telegramId, chatId);
   }
 
   // -----------------------------------------------------------------
-  // /adminpanel
+  // /adminpanel — opens the bot-based admin menu (keyboard buttons)
   // -----------------------------------------------------------------
-  if (text === '/adminpanel') {
+  if (text === '/adminpanel' || text === '/admin') {
     if (!isAdmin(env, telegramId)) {
       await sendMessage(env, chatId, "You're not authorized to use this command.");
       return;
     }
-    await sendMessage(env, chatId, '🛠 <b>Admin Panel</b>\nManage your video library below.', {
-      reply_markup: { inline_keyboard: [startButtonsRow(env, telegramId)] },
-    });
+    await sendMessage(env, chatId, '🛠 <b>Admin Panel</b>\n\nChoose an option below.', adminReplyKeyboard(env, telegramId));
     return;
   }
 
-  if (text === '/addvideo' && isAdmin(env, telegramId)) return startAddFlow(env, telegramId, chatId);
-  if (text === '/editwelcome' && isAdmin(env, telegramId)) return startEditWelcomeFlow(env, telegramId, chatId);
-  if (text === '/broadcast' && isAdmin(env, telegramId)) return startBroadcastFlow(env, telegramId, chatId);
-
-  // -----------------------------------------------------------------
-  // Continue an in-progress admin conversation, if any
-  // -----------------------------------------------------------------
   if (isAdmin(env, telegramId)) {
+    // -----------------------------------------------------------------
+    // Persistent keyboard menu buttons (sent back as plain text)
+    // -----------------------------------------------------------------
+    const menuHandled = await handleMenuButton(env, telegramId, chatId, text);
+    if (menuHandled) return;
+
+    // -----------------------------------------------------------------
+    // Continue an in-progress admin conversation, if any
+    // -----------------------------------------------------------------
     const state = await env.DB.prepare('SELECT * FROM admin_states WHERE admin_id = ?').bind(telegramId).first();
     if (state) {
       if (['welcome_photo', 'welcome_text', 'welcome_btn1', 'welcome_btn2'].includes(state.state)) {
@@ -66,6 +61,9 @@ export async function handleWebhookUpdate(update, env) {
       }
       if (['broadcast_content', 'broadcast_confirm'].includes(state.state)) {
         return handleBroadcastStep(env, telegramId, chatId, msg, state);
+      }
+      if (state.state === 'edit_link') {
+        return handleLinkEditStep(env, telegramId, chatId, msg, state);
       }
       return handleAdminStep(env, telegramId, chatId, msg, state);
     }
@@ -82,18 +80,27 @@ async function upsertUser(env, from) {
   await env.DB.prepare(
     `INSERT INTO users (telegram_id, username, first_name) VALUES (?, ?, ?)
      ON CONFLICT(telegram_id) DO UPDATE SET username = excluded.username, first_name = excluded.first_name`
-  )
-    .bind(from.id, from.username || null, from.first_name || null)
-    .run();
+  ).bind(from.id, from.username || null, from.first_name || null).run();
 }
 
-/** "Open App" for everyone, "Open Admin Panel" additionally for admins. Uses the request origin as the Mini App base URL. */
-function startButtonsRow(env, telegramId) {
-  const row = [{ text: 'Open App', web_app: { url: `${env.MINIAPP_ORIGIN}/` } }];
-  if (isAdmin(env, telegramId)) {
-    row.push({ text: 'Open Admin Panel', web_app: { url: `${env.MINIAPP_ORIGIN}/admin` } });
-  }
-  return row;
+/** Persistent ReplyKeyboard shown to admins — this IS the admin panel. */
+function adminReplyKeyboard(env, telegramId) {
+  if (!isAdmin(env, telegramId)) return {};
+  return {
+    reply_markup: {
+      keyboard: [
+        ['📊 Dashboard', '🎬 Movies'],
+        ['👥 Users', '📢 Broadcast'],
+        ['⚙️ Settings', '❌ Close Menu'],
+      ],
+      resize_keyboard: true,
+      is_persistent: true,
+    },
+  };
+}
+
+function removeKeyboard() {
+  return { reply_markup: { remove_keyboard: true } };
 }
 
 async function categoryHint(env) {
@@ -101,6 +108,134 @@ async function categoryHint(env) {
   const cats = rows.results.map((r) => r.category);
   if (!cats.length) return 'No categories yet — type any name to create the first one (e.g. Movies, Drama).';
   return `Existing categories: ${cats.join(', ')}. Type one of these, or a new name to create it.`;
+}
+
+// =====================================================================
+// Reply-keyboard menu button dispatch
+// =====================================================================
+
+async function handleMenuButton(env, telegramId, chatId, text) {
+  switch (text) {
+    case '📊 Dashboard':
+      await sendDashboard(env, chatId);
+      return true;
+    case '🎬 Movies':
+      await sendMoviesList(env, chatId, 0);
+      return true;
+    case '👥 Users':
+      await sendUsersInfo(env, chatId);
+      return true;
+    case '📢 Broadcast':
+      await startBroadcastFlow(env, telegramId, chatId);
+      return true;
+    case '⚙️ Settings':
+      await sendSettingsMenu(env, chatId);
+      return true;
+    case '❌ Close Menu':
+      await sendMessage(env, chatId, 'Menu closed. Send /adminpanel to reopen it.', removeKeyboard());
+      return true;
+    default:
+      return false;
+  }
+}
+
+// =====================================================================
+// Dashboard
+// =====================================================================
+
+async function sendDashboard(env, chatId) {
+  const totalUsers = (await env.DB.prepare('SELECT COUNT(*) AS c FROM users').first()).c;
+  const totalVideos = (await env.DB.prepare('SELECT COUNT(*) AS c FROM videos').first()).c;
+  const totalViews = (await env.DB.prepare('SELECT COALESCE(SUM(views),0) AS c FROM videos').first()).c;
+  const todayUsers = (await env.DB.prepare("SELECT COUNT(*) AS c FROM users WHERE date(created_at) = date('now')").first()).c;
+  const todayViews = (await env.DB.prepare("SELECT COUNT(*) AS c FROM clicks WHERE date(created_at) = date('now')").first()).c;
+
+  const top = await env.DB.prepare('SELECT title, views FROM videos ORDER BY views DESC LIMIT 5').all();
+  const topLines = top.results.length
+    ? top.results.map((v, i) => `${i + 1}. ${v.title} — ${v.views} views`).join('\n')
+    : 'No movies yet.';
+
+  const text =
+    `📊 <b>Dashboard</b>\n\n` +
+    `👥 Total Users: <b>${totalUsers}</b>\n` +
+    `🎬 Total Movies: <b>${totalVideos}</b>\n` +
+    `👁 Total Views: <b>${totalViews}</b>\n` +
+    `🆕 Today's Users: <b>${todayUsers}</b>\n` +
+    `📈 Today's Views: <b>${todayViews}</b>\n\n` +
+    `<b>Top Movies</b>\n${topLines}`;
+
+  await sendMessage(env, chatId, text);
+}
+
+// =====================================================================
+// Movies — inline-keyboard managed list (paginated), add/edit/delete
+// =====================================================================
+
+const MOVIES_PAGE_SIZE = 5;
+
+async function sendMoviesList(env, chatId, page) {
+  const { text, keyboard } = await buildMoviesListView(env, page);
+  await tg(env, 'sendMessage', { chat_id: chatId, text, parse_mode: 'HTML', reply_markup: keyboard });
+}
+
+async function editMoviesList(env, chatId, messageId, page) {
+  const { text, keyboard } = await buildMoviesListView(env, page);
+  await tg(env, 'editMessageText', { chat_id: chatId, message_id: messageId, text, parse_mode: 'HTML', reply_markup: keyboard });
+}
+
+async function buildMoviesListView(env, page) {
+  const total = (await env.DB.prepare('SELECT COUNT(*) AS c FROM videos').first()).c;
+  const offset = page * MOVIES_PAGE_SIZE;
+  const { results } = await env.DB.prepare(
+    'SELECT id, title, category, views FROM videos ORDER BY created_at DESC LIMIT ? OFFSET ?'
+  ).bind(MOVIES_PAGE_SIZE, offset).all();
+
+  const rows = [];
+  let text;
+
+  if (!results.length) {
+    text = '🎬 <b>Movies</b>\n\nNo movies yet. Tap ➕ Add Movie to get started.';
+  } else {
+    const lines = results.map((v, i) => `${offset + i + 1}. <b>${v.title}</b> — ${v.category} · ${v.views} views`);
+    text = `🎬 <b>Movies</b> (${total} total)\n\n${lines.join('\n')}`;
+    for (const v of results) {
+      rows.push([
+        { text: `✏️ Edit: ${v.title}`.slice(0, 60), callback_data: `mov:edit:${v.id}` },
+        { text: '🗑', callback_data: `mov:del:${v.id}` },
+      ]);
+    }
+  }
+
+  const navRow = [];
+  if (page > 0) navRow.push({ text: '◀️ Prev', callback_data: `mov:page:${page - 1}` });
+  navRow.push({ text: '➕ Add Movie', callback_data: 'mov:add' });
+  if (offset + MOVIES_PAGE_SIZE < total) navRow.push({ text: 'Next ▶️', callback_data: `mov:page:${page + 1}` });
+  rows.push(navRow);
+
+  return { text, keyboard: { inline_keyboard: rows } };
+}
+
+async function askDeleteConfirm(env, chatId, messageId, videoId) {
+  const video = await env.DB.prepare('SELECT title FROM videos WHERE id = ?').bind(videoId).first();
+  if (!video) return editMoviesList(env, chatId, messageId, 0);
+
+  await tg(env, 'editMessageText', {
+    chat_id: chatId,
+    message_id: messageId,
+    text: `🗑 Delete "<b>${video.title}</b>"? This cannot be undone.`,
+    parse_mode: 'HTML',
+    reply_markup: {
+      inline_keyboard: [[
+        { text: '✅ Yes, delete', callback_data: `mov:delok:${videoId}` },
+        { text: '❌ Cancel', callback_data: 'mov:delno' },
+      ]],
+    },
+  });
+}
+
+async function doDelete(env, chatId, messageId, videoId) {
+  await env.DB.prepare('DELETE FROM videos WHERE id = ?').bind(videoId).run();
+  await tg(env, 'editMessageText', { chat_id: chatId, message_id: messageId, text: '✅ Movie deleted.' });
 }
 
 // =====================================================================
@@ -217,7 +352,7 @@ async function finishAdd(env, adminId, chatId, videoFileId) {
   ).bind(fresh.temp_title, fresh.temp_category, fresh.temp_thumbnail, videoFileId, adminId).run();
 
   await env.DB.prepare('DELETE FROM admin_states WHERE admin_id = ?').bind(adminId).run();
-  await sendMessage(env, chatId, `✅ Video added: <b>${fresh.temp_title}</b> (${fresh.temp_category})`);
+  await sendMessage(env, chatId, `✅ Video added: <b>${fresh.temp_title}</b> (${fresh.temp_category})`, adminReplyKeyboard(env, adminId));
 }
 
 async function finishEdit(env, adminId, chatId, newVideoFileId) {
@@ -232,7 +367,94 @@ async function finishEdit(env, adminId, chatId, newVideoFileId) {
   }
 
   await env.DB.prepare('DELETE FROM admin_states WHERE admin_id = ?').bind(adminId).run();
-  await sendMessage(env, chatId, `✅ Video updated: <b>${fresh.temp_title}</b> (${fresh.temp_category})`);
+  await sendMessage(env, chatId, `✅ Video updated: <b>${fresh.temp_title}</b> (${fresh.temp_category})`, adminReplyKeyboard(env, adminId));
+}
+
+// =====================================================================
+// Users
+// =====================================================================
+
+async function sendUsersInfo(env, chatId) {
+  const total = (await env.DB.prepare('SELECT COUNT(*) AS c FROM users').first()).c;
+  const { results } = await env.DB.prepare('SELECT telegram_id, username, first_name, created_at FROM users ORDER BY created_at DESC LIMIT 15').all();
+
+  const lines = results.map((u) => `• ${u.username ? '@' + u.username : (u.first_name || 'User')} — ${u.created_at}`);
+  const text = `👥 <b>Users</b> (${total} total)\n\nMost recent:\n${lines.join('\n') || 'No users yet.'}`;
+  await sendMessage(env, chatId, text);
+}
+
+// =====================================================================
+// Settings — welcome message, floating links, info (inline submenu)
+// =====================================================================
+
+async function sendSettingsMenu(env, chatId) {
+  await tg(env, 'sendMessage', {
+    chat_id: chatId,
+    text: '⚙️ <b>Settings</b>\n\nChoose what to edit:',
+    parse_mode: 'HTML',
+    reply_markup: {
+      inline_keyboard: [
+        [{ text: '🖼 Edit Welcome Message', callback_data: 'set:welcome' }],
+        [{ text: '🔗 Edit Telegram Link', callback_data: 'set:tglink' }],
+        [{ text: '🔞 Edit 18+ Link', callback_data: 'set:18link' }],
+        [{ text: 'ℹ️ View Info', callback_data: 'set:info' }],
+      ],
+    },
+  });
+}
+
+async function sendInfoMessage(env, chatId) {
+  const s = (await env.DB.prepare('SELECT telegram_link, plus18_link FROM app_settings WHERE id = 1').first()) || {};
+  const text =
+    `ℹ️ <b>App Info</b>\n\n` +
+    `Bot: @${env.BOT_USERNAME}\n` +
+    `Re-click lock: ${env.LOCK_HOURS || 24}h per user\n` +
+    `Auto-delete: ${env.AUTO_DELETE_MINUTES || 60} min after delivery\n` +
+    `Telegram link: ${s.telegram_link || '(not set)'}\n` +
+    `18+ link: ${s.plus18_link || '(not set)'}\n\n` +
+    `Banner image/redirect/timing are configured via Worker environment variables (wrangler.toml), not editable from chat.`;
+  await sendMessage(env, chatId, text);
+}
+
+async function startLinkEditFlow(env, adminId, chatId, field) {
+  await env.DB.prepare(
+    `INSERT INTO admin_states (admin_id, state, temp_data) VALUES (?, 'edit_link', ?)
+     ON CONFLICT(admin_id) DO UPDATE SET state='edit_link', temp_data=excluded.temp_data,
+       edit_video_id=NULL, temp_thumbnail=NULL, temp_title=NULL, temp_category=NULL`
+  ).bind(adminId, JSON.stringify({ field })).run();
+
+  const label = field === 'telegram_link' ? 'Telegram floating button link' : '18+ floating button link';
+  await sendMessage(env, chatId, `🔗 Send the new <b>${label}</b> (must start with http:// or https://), or /remove to clear it.\n(Send /cancel anytime to stop.)`);
+}
+
+async function handleLinkEditStep(env, adminId, chatId, msg, state) {
+  const text = (msg.text || '').trim();
+  const data = JSON.parse(state.temp_data || '{}');
+  const field = data.field;
+
+  let value = null;
+  if (text === '/remove') {
+    value = null;
+  } else if (/^https?:\/\//i.test(text)) {
+    value = text;
+  } else {
+    await sendMessage(env, chatId, 'Please send a link starting with http:// or https://, or /remove.');
+    return;
+  }
+
+  const other = field === 'telegram_link' ? 'plus18_link' : 'telegram_link';
+  const current = (await env.DB.prepare('SELECT telegram_link, plus18_link FROM app_settings WHERE id = 1').first()) || {};
+
+  const telegramLink = field === 'telegram_link' ? value : current.telegram_link;
+  const plus18Link = field === 'plus18_link' ? value : current.plus18_link;
+
+  await env.DB.prepare(
+    `INSERT INTO app_settings (id, telegram_link, plus18_link) VALUES (1, ?, ?)
+     ON CONFLICT(id) DO UPDATE SET telegram_link = excluded.telegram_link, plus18_link = excluded.plus18_link`
+  ).bind(telegramLink || null, plus18Link || null).run();
+
+  await env.DB.prepare('DELETE FROM admin_states WHERE admin_id = ?').bind(adminId).run();
+  await sendMessage(env, chatId, '✅ Link updated.', adminReplyKeyboard(env, adminId));
 }
 
 // =====================================================================
@@ -243,7 +465,7 @@ export async function sendWelcome(env, telegramId, chatId) {
   const w = await env.DB.prepare('SELECT * FROM welcome_message WHERE id = 1').first();
   const text = (w && w.text) || `🎬 <b>Welcome to ${env.APP_NAME}</b>\n\nDiscover and enjoy the latest movies, all in one place. Tap below to start browsing.`;
 
-  const rows = [startButtonsRow(env, telegramId)];
+  const rows = [[{ text: 'Open App', web_app: { url: `${env.MINIAPP_ORIGIN}/` } }]];
   const customRow = [];
   if (w && w.btn1_text && w.btn1_url) customRow.push({ text: w.btn1_text, url: w.btn1_url });
   if (w && w.btn2_text && w.btn2_url) customRow.push({ text: w.btn2_text, url: w.btn2_url });
@@ -289,7 +511,6 @@ async function saveGenericState(env, adminId, newState, data) {
     .bind(newState, JSON.stringify(data), adminId).run();
 }
 
-/** Parses "Button Text | https://url", or handles /skip and /remove. Returns false (and messages the admin) if invalid. */
 async function applyButtonInput(env, text, data, textKey, urlKey, chatId) {
   if (text === '/skip') return true;
   if (text === '/remove') {
@@ -369,7 +590,7 @@ async function finishWelcomeEdit(env, adminId, chatId, data) {
   ).run();
 
   await env.DB.prepare('DELETE FROM admin_states WHERE admin_id = ?').bind(adminId).run();
-  await sendMessage(env, chatId, '✅ Welcome message updated. Send /start to preview it.');
+  await sendMessage(env, chatId, '✅ Welcome message updated. Send /start to preview it.', adminReplyKeyboard(env, adminId));
 }
 
 // =====================================================================
@@ -442,7 +663,6 @@ async function queueBroadcast(env, adminId, chatId, data) {
 
   const broadcastId = insertBroadcast.meta.last_row_id;
 
-  // D1 batch insert (chunked to stay well under statement limits)
   const CHUNK = 50;
   for (let i = 0; i < userIds.length; i += CHUNK) {
     const chunk = userIds.slice(i, i + CHUNK);
@@ -454,6 +674,43 @@ async function queueBroadcast(env, adminId, chatId, data) {
 
   await sendMessage(
     env, chatId,
-    `📤 Broadcast queued for <b>${total}</b> users. It sends gradually in the background (every minute via cron) — check the admin panel's Broadcast panel for live progress.`
+    `📤 Broadcast queued for <b>${total}</b> users. It sends gradually in the background (every minute via cron). Check 📊 Dashboard or ask again later for progress.`,
+    adminReplyKeyboard(env, adminId)
   );
+}
+
+// =====================================================================
+// Inline-keyboard callback_query dispatch
+// =====================================================================
+
+async function handleCallbackQuery(cb, env) {
+  const data = cb.data || '';
+  const telegramId = cb.from.id;
+  const chatId = cb.message.chat.id;
+  const messageId = cb.message.message_id;
+
+  if (!isAdmin(env, telegramId)) {
+    await tg(env, 'answerCallbackQuery', { callback_query_id: cb.id, text: 'Not authorized.', show_alert: true });
+    return;
+  }
+
+  await tg(env, 'answerCallbackQuery', { callback_query_id: cb.id });
+
+  const [ns, action, arg] = data.split(':');
+
+  if (ns === 'mov') {
+    if (action === 'page') return editMoviesList(env, chatId, messageId, parseInt(arg, 10));
+    if (action === 'add') return startAddFlow(env, telegramId, chatId);
+    if (action === 'edit') return startEditFlow(env, telegramId, chatId, parseInt(arg, 10));
+    if (action === 'del') return askDeleteConfirm(env, chatId, messageId, parseInt(arg, 10));
+    if (action === 'delok') return doDelete(env, chatId, messageId, parseInt(arg, 10));
+    if (action === 'delno') return editMoviesList(env, chatId, messageId, 0);
+  }
+
+  if (ns === 'set') {
+    if (action === 'welcome') return startEditWelcomeFlow(env, telegramId, chatId);
+    if (action === 'tglink') return startLinkEditFlow(env, telegramId, chatId, 'telegram_link');
+    if (action === '18link') return startLinkEditFlow(env, telegramId, chatId, 'plus18_link');
+    if (action === 'info') return sendInfoMessage(env, chatId);
+  }
 }

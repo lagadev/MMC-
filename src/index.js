@@ -2,7 +2,6 @@ import { handleWebhookUpdate } from './webhook.js';
 import { handleApi } from './api.js';
 import { runScheduledTasks } from './scheduled.js';
 import { renderIndexPage } from './pages/index.js';
-import { renderAdminPage } from './pages/admin.js';
 import { html } from './lib/http.js';
 import { tg } from './lib/telegram.js';
 
@@ -49,7 +48,7 @@ export default {
       const result = await tg(env, 'setWebhook', {
         url: `${url.origin}/webhook`,
         secret_token: env.WEBHOOK_SECRET || undefined,
-        allowed_updates: ['message'],
+        allowed_updates: ['message', 'callback_query'],
       });
       return new Response(JSON.stringify(result, null, 2), { headers: { 'Content-Type': 'application/json' } });
     }
@@ -61,12 +60,9 @@ export default {
       return new Response(JSON.stringify({ ok: false, error: 'Not found' }), { status: 404, headers: { 'Content-Type': 'application/json' } });
     }
 
-    // ---- Mini App pages ----
+    // ---- Mini App (user interface only — no web-based admin panel) ----
     if (pathname === '/' || pathname === '/index') {
       return html(renderIndexPage(env));
-    }
-    if (pathname === '/admin') {
-      return html(renderAdminPage(env));
     }
 
     return new Response('Not found', { status: 404 });

@@ -1,8 +1,12 @@
-import { tg, botFileApi, isAdmin } from './lib/telegram.js';
+import { tg, botFileApi } from './lib/telegram.js';
 import { requireTelegramUser } from './lib/auth.js';
 import { json, readJson } from './lib/http.js';
 
-/** Routes an /api/* request. Returns a Response, or null if no route matched. */
+/**
+ * Public, user-facing API only. There is no admin API — all admin actions
+ * happen through the bot chat (see src/webhook.js) since the admin panel
+ * is not a web app.
+ */
 export async function handleApi(request, env, ctx, pathname) {
   const url = new URL(request.url);
   const method = request.method;
@@ -14,19 +18,8 @@ export async function handleApi(request, env, ctx, pathname) {
   if (pathname === '/api/banner' && method === 'GET') return apiBanner(env);
   if (pathname === '/api/send_video' && method === 'POST') return apiSendVideo(request, env);
 
-  if (pathname === '/api/admin/list' && method === 'GET') return apiAdminList(request, env, url);
-  if (pathname === '/api/admin/delete' && method === 'POST') return apiAdminDelete(request, env);
-  if (pathname === '/api/admin/edit' && method === 'POST') return apiAdminEdit(request, env);
-  if (pathname === '/api/admin/users' && method === 'GET') return apiAdminUsers(request, env, url);
-  if (pathname === '/api/admin/links' && method === 'POST') return apiAdminUpdateLinks(request, env);
-  if (pathname === '/api/admin/broadcasts' && method === 'GET') return apiAdminBroadcasts(request, env, url);
-
   return null;
 }
-
-// =====================================================================
-// Public endpoints
-// =====================================================================
 
 async function apiVideos(request, env, url) {
   const q = (url.searchParams.get('q') || '').trim();
@@ -185,109 +178,4 @@ function formatRemaining(ms) {
   const minutes = totalMinutes % 60;
   if (hours > 0) return `${hours}h ${minutes}m`;
   return `${Math.max(1, minutes)}m`;
-}
-
-// =====================================================================
-// Admin endpoints (all require a valid initData for a configured admin)
-// =====================================================================
-
-async function requireAdmin(request, env, url) {
-  const initData = url ? (url.searchParams.get('initData') || '') : '';
-  const user = await requireTelegramUser(initData, env.BOT_TOKEN);
-  if (!user || !isAdmin(env, user.id)) return null;
-  return user;
-}
-
-async function requireAdminFromBody(env, body) {
-  const user = await requireTelegramUser(body.initData || '', env.BOT_TOKEN);
-  if (!user || !isAdmin(env, user.id)) return null;
-  return user;
-}
-
-async function apiAdminList(request, env, url) {
-  const admin = await requireAdmin(request, env, url);
-  if (!admin) return json({ ok: false, error: 'Not authorized.' }, 403);
-
-  const { results: videos } = await env.DB.prepare(
-    'SELECT id, title, category, views, created_at FROM videos ORDER BY created_at DESC'
-  ).all();
-  for (const v of videos) v.thumb = `/api/thumb?id=${v.id}`;
-
-  const totalUsers = (await env.DB.prepare('SELECT COUNT(*) AS c FROM users').first()).c;
-  const todayUsers = (await env.DB.prepare("SELECT COUNT(*) AS c FROM users WHERE date(created_at) = date('now')").first()).c;
-  const todayViews = (await env.DB.prepare("SELECT COUNT(*) AS c FROM clicks WHERE date(created_at) = date('now')").first()).c;
-  const totalViews = videos.reduce((sum, v) => sum + v.views, 0);
-
-  return json({
-    ok: true,
-    bot_username: env.BOT_USERNAME,
-    stats: { total_users: totalUsers, total_videos: videos.length, total_views: totalViews, today_users: todayUsers, today_views: todayViews },
-    videos,
-  });
-}
-
-async function apiAdminDelete(request, env) {
-  const body = await readJson(request);
-  const admin = await requireAdminFromBody(env, body);
-  if (!admin) return json({ ok: false, error: 'Not authorized.' }, 403);
-
-  const id = parseInt(body.id || 0, 10);
-  await env.DB.prepare('DELETE FROM videos WHERE id = ?').bind(id).run();
-  return json({ ok: true });
-}
-
-async function apiAdminEdit(request, env) {
-  const body = await readJson(request);
-  const admin = await requireAdminFromBody(env, body);
-  if (!admin) return json({ ok: false, error: 'Not authorized.' }, 403);
-
-  const id = parseInt(body.id || 0, 10);
-  const title = (body.title || '').trim();
-  const category = (body.category || '').trim();
-
-  if (!id || !title || title.length > 255) return json({ ok: false, error: 'Invalid title.' }, 422);
-  if (!category || category.length > 100) return json({ ok: false, error: 'Invalid category.' }, 422);
-
-  await env.DB.prepare('UPDATE videos SET title = ?, category = ? WHERE id = ?').bind(title, category, id).run();
-  return json({ ok: true });
-}
-
-async function apiAdminUsers(request, env, url) {
-  const admin = await requireAdmin(request, env, url);
-  if (!admin) return json({ ok: false, error: 'Not authorized.' }, 403);
-
-  const { results } = await env.DB.prepare(
-    'SELECT telegram_id, username, first_name, created_at FROM users ORDER BY created_at DESC LIMIT 100'
-  ).all();
-  return json({ ok: true, users: results });
-}
-
-async function apiAdminUpdateLinks(request, env) {
-  const body = await readJson(request);
-  const admin = await requireAdminFromBody(env, body);
-  if (!admin) return json({ ok: false, error: 'Not authorized.' }, 403);
-
-  const telegramLink = (body.telegram_link || '').trim();
-  const plus18Link = (body.plus18_link || '').trim();
-
-  for (const link of [telegramLink, plus18Link]) {
-    if (link && !/^https?:\/\//i.test(link)) return json({ ok: false, error: 'Links must start with http:// or https://' }, 422);
-  }
-
-  await env.DB.prepare(
-    `INSERT INTO app_settings (id, telegram_link, plus18_link) VALUES (1, ?, ?)
-     ON CONFLICT(id) DO UPDATE SET telegram_link = excluded.telegram_link, plus18_link = excluded.plus18_link`
-  ).bind(telegramLink || null, plus18Link || null).run();
-
-  return json({ ok: true });
-}
-
-async function apiAdminBroadcasts(request, env, url) {
-  const admin = await requireAdmin(request, env, url);
-  if (!admin) return json({ ok: false, error: 'Not authorized.' }, 403);
-
-  const { results } = await env.DB.prepare(
-    'SELECT id, text, media_type, total_users, sent_count, failed_count, status, created_at FROM broadcasts ORDER BY id DESC LIMIT 20'
-  ).all();
-  return json({ ok: true, broadcasts: results });
 }
