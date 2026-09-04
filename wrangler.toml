@@ -29,7 +29,7 @@ BROADCAST_BATCH_SIZE = "20"
 MONETAG_ZONE = "11007747"
 
 # Periodic in-app banner (shown every N seconds for N seconds, purely client-side)
-BANNER_IMAGE_URL = ""
-BANNER_REDIRECT_URL = ""
+BANNER_IMAGE_URL = "https://files.catbox.moe/1qnw6b.jpg"
+BANNER_REDIRECT_URL = "https://t.me/myfreegifts"
 BANNER_INTERVAL_SECONDS = "60"
 BANNER_DURATION_SECONDS = "10"
